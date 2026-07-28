@@ -3,7 +3,6 @@ import 'dotenv/config.js'
 import ZeroBounceSDK from '@zerobounce/zero-bounce-sdk';
 import {B24Hook} from '@bitrix24/b24jssdk';
 import {getFirstEmailFromLeadContact} from './getFirstEmailFromLeadContact.js'
-import { getEmailVerificationStatusFromDB, addVerifiedEmailToDB } from './database.js';
 
 const B24 = B24Hook.fromWebhookUrl(process.env.BITRIX_WEBHOOK);
 const zerobounce = new ZeroBounceSDK();
@@ -34,89 +33,6 @@ const handleLeadsFromWebformEmailValidation = async (req, res) => {
             return;
         }
 
-//******************************* Check with the DB first */
-        try{
-            const result = await getEmailVerificationStatusFromDB(email);
-
-            if(result){
-                if(['valid', 'catch-all'].includes(result)){ 
-                    await B24.callMethod(
-                        'crm.lead.update',
-                        {
-                            id: leadId,
-                            fields: {
-                                UF_CRM_1752839236813 : "N", //Boolean custom field. If 'Y' lead has invalid email, if 'N' lead has valid email
-
-                                UF_CRM_1754902962279 : "Y"  //Boolean custom field. If 'Y' - email was verified succesfully
-                            },
-                            params: {
-                                REGISTER_SONET_EVENT: "Y"
-                            }
-                        }
-                    );
-
-                    await B24.callMethod(
-                        'crm.timeline.comment.add',
-                        {
-                            fields: {
-                                ENTITY_ID : leadId,
-                                ENTITY_TYPE : 'lead',
-                                AUTHOR_ID : process.env.DAD_BX_USER,
-                                COMMENT : `Emailul a fost verificat din DB și este valid.`
-                            }
-                        }
-                    );
-
-                    res.status(200).json({
-                        message: `${new Date().toLocaleString()} : Emailul ${email} a fost validat din DB. -> VALID`
-                    });
-                    
-                    return;
-
-                } else{
-                    await B24.callMethod(
-                        'crm.lead.update',
-                        {
-                            id: leadId,
-                            fields: {
-                                UF_CRM_1752839236813 : "Y", //Boolean custom field. If 'Y' lead has invalid email, if 'N' lead has valid email
-                                
-                                UF_CRM_1754902962279 : "Y"  //Boolean custom field. If 'Y' - email was verified succesfully
-                            
-                            },
-                            params: {
-                                REGISTER_SONET_EVENT: "Y"
-                            }
-                        }
-                    );
-
-                    await B24.callMethod(
-                        'crm.timeline.comment.add',
-                        {
-                            fields: {
-                                ENTITY_ID : leadId,
-                                ENTITY_TYPE : 'lead',
-                                AUTHOR_ID : process.env.DAD_BX_USER,
-                                COMMENT : 
-                                `Emailul a fost verificat din DB și este INVALID. Nu trimiteți emailuri către acest contact.`
-                            }
-                        }
-                    );
-
-                    res.status(200).json({
-                        message: `${new Date().toLocaleString()} : Emailul ${email} a fost validat din DB. -> INVALID`
-                    });
-                    return;
-                }
-            }
-
-        }catch(error){
-            console.error(new Date().toLocaleString(), ': There is a DB error.', error.message);
-            res.status(500).json({
-                message: `${new Date().toLocaleString()} : There is a DB Error -> ${error.message}`
-            });
-            return;
-        }
 //******************************** Validate using ZeroBounce */
     const {status, sub_status, did_you_mean} = await zerobounce.validateEmail(email);
 
@@ -246,7 +162,13 @@ const handleLeadsFromWebformEmailValidation = async (req, res) => {
             });
         }
         finally{
-            await addVerifiedEmailToDB(email, status);
+            await B24.callMethod(
+                'bizproc.workflow.start',
+                {
+                    TEMPLATE_ID: 2256,
+                    DOCUMENT_ID: ['crm', 'CCrmDocumentLead', `LEAD_${leadId}`]
+                }
+            );
         }
     } 
     else {
